@@ -14,11 +14,13 @@ import (
 
 func TestRequestProbeAuthorizationAndCooldown(t *testing.T) {
 	now := time.Now()
+	reviews := 0
 	h := &healthService{
 		now:     func() time.Time { return now },
 		trigger: make(chan struct{}, 1),
 		stopCh:  make(chan struct{}),
 		authorizeProbe: func(_ context.Context, token string) int {
+			reviews++
 			if token == "allowed" {
 				return http.StatusOK
 			}
@@ -29,12 +31,16 @@ func TestRequestProbeAuthorizationAndCooldown(t *testing.T) {
 	if code, _ := h.RequestProbe(ctx, "denied"); code != http.StatusForbidden || len(h.trigger) != 0 {
 		t.Fatalf("denied request: status %d, queued %d", code, len(h.trigger))
 	}
+	if code, wait := h.RequestProbe(ctx, "allowed"); code != http.StatusTooManyRequests || wait != 1 || reviews != 1 {
+		t.Fatalf("review admission: status %d, retry after %d, reviews %d", code, wait, reviews)
+	}
+	now = now.Add(probeReviewInterval)
 	if code, _ := h.RequestProbe(ctx, "allowed"); code != http.StatusAccepted || len(h.trigger) != 1 {
 		t.Fatalf("authorized request: status %d, queued %d", code, len(h.trigger))
 	}
 	now = now.Add(500 * time.Millisecond)
-	if code, wait := h.RequestProbe(ctx, "allowed"); code != http.StatusTooManyRequests || wait != 10 {
-		t.Fatalf("cooldown: status %d, retry after %d", code, wait)
+	if code, wait := h.RequestProbe(ctx, "allowed"); code != http.StatusTooManyRequests || wait != 10 || reviews != 2 {
+		t.Fatalf("cooldown: status %d, retry after %d, reviews %d", code, wait, reviews)
 	}
 	now = now.Add(10 * time.Second)
 	if code, _ := h.RequestProbe(ctx, "allowed"); code != http.StatusAccepted || len(h.trigger) != 1 {
@@ -42,6 +48,48 @@ func TestRequestProbeAuthorizationAndCooldown(t *testing.T) {
 	}
 	h.Stop()
 	if code, _ := h.RequestProbe(ctx, "allowed"); code != http.StatusServiceUnavailable {
+		t.Fatalf("stopped collector: status %d", code)
+	}
+}
+
+func TestRequestProbeLimitsConcurrentAuthorization(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	result := make(chan int, 1)
+	h := &healthService{
+		now:     time.Now,
+		trigger: make(chan struct{}, 1),
+		stopCh:  make(chan struct{}),
+		authorizeProbe: func(context.Context, string) int {
+			close(entered)
+			<-release
+			return http.StatusOK
+		},
+	}
+	t.Cleanup(func() {
+		close(release)
+		if code := <-result; code != http.StatusServiceUnavailable {
+			t.Errorf("in-flight review completed after stop: status %d", code)
+		}
+	})
+	go func() {
+		code, _ := h.RequestProbe(context.Background(), "first")
+		result <- code
+	}()
+	<-entered
+
+	// Expire the spacing interval while the first review is still in flight.
+	h.mu.Lock()
+	h.nextProbeReview = time.Time{}
+	h.mu.Unlock()
+	if code, wait := h.RequestProbe(context.Background(), "second"); code != http.StatusTooManyRequests || wait != 1 {
+		t.Fatalf("concurrent review: status %d, retry after %d", code, wait)
+	}
+	if len(h.trigger) != 0 {
+		t.Fatal("probe was queued before the review completed")
+	}
+	h.Stop()
+	if code, _ := h.RequestProbe(context.Background(), "third"); code != http.StatusServiceUnavailable {
 		t.Fatalf("stopped collector: status %d", code)
 	}
 }

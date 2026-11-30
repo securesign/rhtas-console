@@ -338,13 +338,22 @@ func TestProbeRouteRequiresBearerAndReturnsCooldown(t *testing.T) {
 	})
 	const probePath = "/api/v1/system/health/probe"
 	request := httptest.NewRequest(http.MethodPost, probePath, nil)
+	request.Header.Set("Authorization", "Bearer caller-token")
+	request.Header.Set("X-Forwarded-Proto", "https")
 	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusForbidden || !strings.Contains(recorder.Body.String(), "HTTPS is required") {
+		t.Fatalf("plaintext request: status %d, body %s", recorder.Code, recorder.Body.String())
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "https://console.example.test"+probePath, nil)
+	recorder = httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusUnauthorized || recorder.Header().Get("WWW-Authenticate") != "Bearer" {
 		t.Fatalf("unauthenticated request: status %d, headers %v", recorder.Code, recorder.Header())
 	}
 
-	request = httptest.NewRequest(http.MethodPost, probePath, nil)
+	request = httptest.NewRequest(http.MethodPost, "https://console.example.test"+probePath, nil)
 	request.Header.Set("Authorization", "Bearer caller-token")
 	recorder = httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)

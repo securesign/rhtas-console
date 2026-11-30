@@ -181,6 +181,10 @@ func (h *Handler) GetApiV1SystemHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) PostApiV1SystemHealthProbe(w http.ResponseWriter, r *http.Request) {
+	if r.TLS == nil {
+		writeError(w, http.StatusForbidden, "HTTPS is required to request a probe round")
+		return
+	}
 	if h.healthService == nil {
 		writeError(w, http.StatusServiceUnavailable, "Health service not available")
 		return
@@ -203,7 +207,7 @@ func (h *Handler) PostApiV1SystemHealthProbe(w http.ResponseWriter, r *http.Requ
 		writeError(w, status, "Permission to request a probe round is required")
 	case http.StatusTooManyRequests:
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		writeError(w, status, "Manual probe cooldown has not elapsed")
+		writeError(w, status, "Manual probe request rate limit exceeded")
 	default:
 		writeError(w, http.StatusServiceUnavailable, "Health service or Kubernetes authorization is unavailable")
 	}

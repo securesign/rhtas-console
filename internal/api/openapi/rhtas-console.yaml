@@ -545,7 +545,8 @@ paths:
         Queues an asynchronous refresh using the existing probe targets. The
         caller's Kubernetes bearer token must allow `update` on the configured
         Securesign resource, or on Securesigns in the namespace when the
-        resource name is auto-discovered. Fetch system health for results.
+        resource name is auto-discovered. This operation requires HTTPS to the
+        console API. Fetch system health for results.
       tags:
         - System
       operationId: PostApiV1SystemHealthProbe
@@ -561,16 +562,16 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "403":
-          description: Caller lacks permission to request a probe round
+          description: HTTPS is required or the caller lacks permission to request a probe round
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "429":
-          description: Manual probe cooldown has not elapsed
+          description: Manual probe cooldown or authorization request limit is active
           headers:
             Retry-After:
-              description: Seconds until another manual request can be accepted
+              description: Seconds to wait before retrying
               schema:
                 type: integer
           content:

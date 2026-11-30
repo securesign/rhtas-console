@@ -16,23 +16,47 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-const manualProbeCooldown = 10 * time.Second
+const (
+	manualProbeCooldown = 10 * time.Second
+	probeReviewInterval = time.Second
+)
 
 var conditionReasonPattern = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`)
 var selfSubjectAccessReviewGVR = schema.GroupVersionResource{
 	Group: "authorization.k8s.io", Version: "v1", Resource: "selfsubjectaccessreviews",
 }
 
-// RequestProbe authorizes the caller, then queues work on the same collector as
-// the periodic and watch-driven probes. The cooldown applies only to manual requests.
+// RequestProbe authorizes the caller and queues a round on the shared collector.
 func (h *healthService) RequestProbe(ctx context.Context, token string) (int, int) {
 	if h.authorizeProbe == nil {
 		return http.StatusServiceUnavailable, 0
 	}
-	if status := h.authorizeProbe(ctx, token); status != http.StatusOK {
-		return status, 0
+	if status, retryAfter := h.admitProbeReview(); status != http.StatusOK {
+		return status, retryAfter
 	}
 
+	status := h.authorizeProbe(ctx, token)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.probeReviewInProgress = false
+	if status != http.StatusOK {
+		return status, 0
+	}
+	select {
+	case <-h.stopCh:
+		return http.StatusServiceUnavailable, 0
+	default:
+	}
+
+	h.requestCollect()
+	h.nextManualProbe = h.now().Add(manualProbeCooldown)
+	return http.StatusAccepted, 0
+}
+
+// admitProbeReview allows one in-flight authorization check and spaces check
+// starts by at least a second. Only successful requests start a probe cooldown.
+func (h *healthService) admitProbeReview() (int, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	select {
@@ -45,9 +69,12 @@ func (h *healthService) RequestProbe(ctx context.Context, token string) (int, in
 	if wait := h.nextManualProbe.Sub(now); wait > 0 {
 		return http.StatusTooManyRequests, int((wait + time.Second - 1) / time.Second)
 	}
-	h.requestCollect()
-	h.nextManualProbe = now.Add(manualProbeCooldown)
-	return http.StatusAccepted, 0
+	if h.probeReviewInProgress || now.Before(h.nextProbeReview) {
+		return http.StatusTooManyRequests, 1
+	}
+	h.probeReviewInProgress = true
+	h.nextProbeReview = now.Add(probeReviewInterval)
+	return http.StatusOK, 0
 }
 
 func authorizeManualProbe(ctx context.Context, config *rest.Config, namespace, name, token string) int {

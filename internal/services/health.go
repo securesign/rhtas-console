@@ -221,10 +221,13 @@ type healthService struct {
 	// probeURLs optionally overrides the endpoint probed for a service (e.g. an
 	// in-cluster Service URL instead of the external route). Overrides are only
 	// used as probe targets and are never returned by the API.
-	probeURLs       map[string]string
-	runbookURL      *string
-	authorizeProbe  func(context.Context, string) int
-	nextManualProbe time.Time // protected by mu
+	probeURLs      map[string]string
+	runbookURL     *string
+	authorizeProbe func(context.Context, string) int
+	// Manual request admission and cooldown are protected by mu.
+	nextManualProbe       time.Time
+	nextProbeReview       time.Time
+	probeReviewInProgress bool
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
