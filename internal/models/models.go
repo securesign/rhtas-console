@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	BasicAuthScopes = "basicAuth.Scopes"
+	BasicAuthScopes        = "basicAuth.Scopes"
+	KubernetesBearerScopes = "kubernetesBearer.Scopes"
 )
 
 // Defines values for ArtifactIdentitySource.
@@ -529,6 +530,12 @@ type ServiceHealth struct {
 	// Name Component service identifier.
 	Name ServiceHealthName `json:"name"`
 
+	// OperatorConditionLastTransitionTime Timestamp of the last Securesign component condition transition, or null when unavailable.
+	OperatorConditionLastTransitionTime *time.Time `json:"operatorConditionLastTransitionTime"`
+
+	// OperatorConditionReason Securesign component condition reason code, or null when unavailable.
+	OperatorConditionReason *string `json:"operatorConditionReason"`
+
 	// ProbeCount Number of probe samples retained in the window.
 	ProbeCount int `json:"probeCount"`
 
@@ -682,6 +689,9 @@ type SystemHealthResponse struct {
 	// RekorStatus Rekor status. Deprecated, kept for compatibility; use the `rekor` entry in `services`.
 	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	RekorStatus SystemHealthResponseRekorStatus `json:"rekorStatus"`
+
+	// RunbookUrl Configured runbook URL, or null when unavailable.
+	RunbookUrl *string `json:"runbookUrl"`
 
 	// SecuresignStatus Overall deployment status taken from the Securesign CR `Ready` condition,
 	// which the operator derives from the component conditions: True -> healthy,
@@ -971,6 +981,9 @@ type ServerInterface interface {
 	// Get System Health Status
 	// (GET /api/v1/system/health)
 	GetApiV1SystemHealth(w http.ResponseWriter, r *http.Request, params GetApiV1SystemHealthParams)
+	// Request a System Health probe round
+	// (POST /api/v1/system/health/probe)
+	PostApiV1SystemHealthProbe(w http.ResponseWriter, r *http.Request)
 	// Get Fulcio and Rekor metadata from TUF targets
 	// (GET /api/v1/trust/config)
 	GetApiV1TrustConfig(w http.ResponseWriter, r *http.Request, params GetApiV1TrustConfigParams)
@@ -1031,6 +1044,12 @@ func (_ Unimplemented) GetApiV1RekorPublicKey(w http.ResponseWriter, r *http.Req
 // Get System Health Status
 // (GET /api/v1/system/health)
 func (_ Unimplemented) GetApiV1SystemHealth(w http.ResponseWriter, r *http.Request, params GetApiV1SystemHealthParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Request a System Health probe round
+// (POST /api/v1/system/health/probe)
+func (_ Unimplemented) PostApiV1SystemHealthProbe(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -1220,6 +1239,26 @@ func (siw *ServerInterfaceWrapper) GetApiV1SystemHealth(w http.ResponseWriter, r
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetApiV1SystemHealth(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostApiV1SystemHealthProbe operation middleware
+func (siw *ServerInterfaceWrapper) PostApiV1SystemHealthProbe(w http.ResponseWriter, r *http.Request) {
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, KubernetesBearerScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostApiV1SystemHealthProbe(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1537,6 +1576,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/system/health", wrapper.GetApiV1SystemHealth)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/system/health/probe", wrapper.PostApiV1SystemHealthProbe)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/trust/config", wrapper.GetApiV1TrustConfig)

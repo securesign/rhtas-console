@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	_ "embed"
 
@@ -177,6 +178,35 @@ func (h *Handler) GetApiV1SystemHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, statusCode, resp)
+}
+
+func (h *Handler) PostApiV1SystemHealthProbe(w http.ResponseWriter, r *http.Request) {
+	if h.healthService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Health service not available")
+		return
+	}
+	auth := strings.Fields(r.Header.Get("Authorization"))
+	if len(auth) != 2 || !strings.EqualFold(auth[0], "Bearer") {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeError(w, http.StatusUnauthorized, "Kubernetes bearer token required")
+		return
+	}
+
+	status, retryAfter := h.healthService.RequestProbe(r.Context(), auth[1])
+	switch status {
+	case http.StatusAccepted:
+		w.WriteHeader(http.StatusAccepted)
+	case http.StatusUnauthorized:
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeError(w, status, "Invalid Kubernetes bearer token")
+	case http.StatusForbidden:
+		writeError(w, status, "Permission to request a probe round is required")
+	case http.StatusTooManyRequests:
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		writeError(w, status, "Manual probe cooldown has not elapsed")
+	default:
+		writeError(w, http.StatusServiceUnavailable, "Health service or Kubernetes authorization is unavailable")
+	}
 }
 
 func (h *Handler) ServeSwaggerUI(w http.ResponseWriter, r *http.Request) {

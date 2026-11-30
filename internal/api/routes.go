@@ -21,6 +21,7 @@ func RegisterRoutes(r *chi.Mux, as services.ArtifactService, rs services.RekorSe
 	r.Get("/api/v1/trust/targets/certificates", handler.GetApiV1TrustTargetsCertificates)
 	r.Get("/api/v1/trust/coverage", handler.GetApiV1TrustCoverage)
 	r.Get("/api/v1/system/health", handler.GetApiV1SystemHealth)
+	r.Post("/api/v1/system/health/probe", handler.PostApiV1SystemHealthProbe)
 	r.Get("/swagger-ui", handler.ServeSwaggerUI)
 	r.Get("/rhtas-console.yaml", handler.ServeOpenAPIFile)
 }
