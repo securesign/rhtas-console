@@ -365,6 +365,22 @@ an unreported condition yields `unknown`, never `unhealthy`.
 | `PROBE_HISTORY_SIZE` | `360` | Probe samples retained per service (about 1h at the default interval). Maximum 100000. |
 | `PROBE_FAILURE_THRESHOLD` | `2` | Consecutive HTTP probe failures before a service is reported `unhealthy`. |
 | `PROBE_URL_REKOR`, `PROBE_URL_FULCIO`, `PROBE_URL_TSA`, `PROBE_URL_TUF` | unset | Base URL to probe instead of the URL published in the Securesign CR status, e.g. an in-cluster Service URL such as `http://rekor-server.<namespace>.svc`. For TSA, include the `/api/v1/timestamp` path, as in the CR status. The override is only used as the probe target: `endpointUrl` in the API still reports the URL from the CR status. |
+| `HEALTH_RUNBOOK_URL` | unset | HTTP(S) URL published as `runbookUrl`. |
+
+Each service includes `operatorConditionReason` and
+`operatorConditionLastTransitionTime` from its Securesign condition. The API returns
+null for a missing runbook URL or condition field.
+
+`POST /api/v1/system/health/probe` queues an immediate round and returns HTTP 202.
+Use HTTPS to the console API, including the upstream connection when a reverse proxy
+terminates TLS. Send a Kubernetes bearer token for a caller with `update` permission on the configured
+Securesign. When the name is auto-discovered, the permission must apply to Securesigns
+in the namespace. The API uses a Kubernetes SelfSubjectAccessReview with the caller's
+token and requires a TLS-verified Kubernetes connection. The action refreshes observed
+health data. Poll the GET endpoint for a newer `updatedAt`. Accepted manual requests
+are limited to one per 10 seconds per API instance. The API also permits one Kubernetes
+authorization check at a time per instance, with at least one second between check
+starts. Both limits return HTTP 429 with `Retry-After`.
 
 If the Securesign CR cannot be read, `securesignStatus` is `unknown` and
 `securesignStatusReason` gives a short reason (e.g. permission denied, not found, timeout):

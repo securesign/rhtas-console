@@ -538,8 +538,57 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /api/v1/system/health/probe:
+    post:
+      summary: Request a System Health probe round
+      description: |
+        Queues an asynchronous refresh using the existing probe targets. The
+        caller's Kubernetes bearer token must allow `update` on the configured
+        Securesign resource, or on Securesigns in the namespace when the
+        resource name is auto-discovered. This operation requires HTTPS to the
+        console API. Fetch system health for results.
+      tags:
+        - System
+      operationId: PostApiV1SystemHealthProbe
+      security:
+        - kubernetesBearer: []
+      responses:
+        "202":
+          description: Probe round requested or already queued
+        "401":
+          description: Missing or invalid Kubernetes bearer token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: HTTPS is required or the caller lacks permission to request a probe round
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: Manual probe cooldown or authorization request limit is active
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: Health service or Kubernetes authorization is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
   securitySchemes:
+    kubernetesBearer:
+      type: http
+      scheme: bearer
     basicAuth:
       type: http
       scheme: basic
@@ -1386,6 +1435,10 @@ components:
             When the most recent probe round completed, i.e. how fresh the data is (not
             the time of this request). Null until the first round completes.
           example: "2026-03-18T12:00:00Z"
+        runbookUrl:
+          type: string
+          nullable: true
+          description: Configured runbook URL, or null when unavailable.
       required:
         - securesignStatus
         - securesignStatusReason
@@ -1627,6 +1680,15 @@ components:
           nullable: true
           description: Public endpoint published in the Securesign CR status, or null when not probed or not known. A PROBE_URL_* override (e.g. an in-cluster Service URL) is only used as the probe target and is never returned.
           example: "https://rekor.example.com"
+        operatorConditionReason:
+          type: string
+          nullable: true
+          description: Securesign component condition reason code, or null when unavailable.
+        operatorConditionLastTransitionTime:
+          type: string
+          format: date-time
+          nullable: true
+          description: Timestamp of the last Securesign component condition transition, or null when unavailable.
         latencyP50Ms:
           type: number
           nullable: true

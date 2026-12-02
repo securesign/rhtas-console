@@ -100,6 +100,8 @@ type HealthService interface {
 	// GetSystemHealth returns the latest completed probe round. Per-service
 	// probe samples are only included when includeHistory is true.
 	GetSystemHealth(ctx context.Context, includeHistory bool) (models.SystemHealthResponse, int, error)
+	// RequestProbe authorizes and queues a manual probe, returning the HTTP status and retry delay in seconds.
+	RequestProbe(ctx context.Context, token string) (int, int)
 	// Start launches the background prober without blocking. It collects
 	// immediately, then on the configured interval until ctx is cancelled or
 	// Stop is called. Services report unknown until the first collection ends.
@@ -144,6 +146,7 @@ type ringBuffer struct {
 	// lastProbeErr is the last raw probe error that was logged.
 	lastProbeErr string
 	probed       bool
+	condition    crCondition
 }
 
 func newRingBuffer(capacity, failureThreshold int, probed bool) *ringBuffer {
@@ -218,7 +221,13 @@ type healthService struct {
 	// probeURLs optionally overrides the endpoint probed for a service (e.g. an
 	// in-cluster Service URL instead of the external route). Overrides are only
 	// used as probe targets and are never returned by the API.
-	probeURLs map[string]string
+	probeURLs      map[string]string
+	runbookURL     *string
+	authorizeProbe func(context.Context, string) int
+	// Manual request admission and cooldown are protected by mu.
+	nextManualProbe       time.Time
+	nextProbeReview       time.Time
+	probeReviewInProgress bool
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
@@ -266,6 +275,12 @@ func NewHealthService() (HealthService, error) {
 		stopCh:           make(chan struct{}),
 		trigger:          make(chan struct{}, 1),
 		now:              func() time.Time { return time.Now().UTC() },
+	}
+	if u := diagnosticsURL(os.Getenv("HEALTH_RUNBOOK_URL")); u != nil {
+		h.runbookURL = strptr(u.String())
+	}
+	h.authorizeProbe = func(ctx context.Context, token string) int {
+		return authorizeManualProbe(ctx, config, h.namespace, h.crName, token)
 	}
 	h.probeHTTP = h.defaultProbeHTTP
 	h.initBuffers()
@@ -491,13 +506,13 @@ func (h *healthService) drainWatch(ctx context.Context, w watch.Interface, last 
 }
 
 // healthSignature summarizes the parts of a Securesign CR that affect health:
-// condition types, statuses and reasons, and the component URLs.
+// condition types, statuses, reasons and transition times, and the component URLs.
 func healthSignature(obj *unstructured.Unstructured) string {
 	var parts []string
 	if conds, found, _ := unstructured.NestedSlice(obj.Object, "status", "conditions"); found {
 		for _, c := range conds {
 			if m, ok := c.(map[string]interface{}); ok {
-				parts = append(parts, fmt.Sprintf("%v=%v/%v", m["type"], m["status"], m["reason"]))
+				parts = append(parts, fmt.Sprintf("%v=%v/%v/%v", m["type"], m["status"], m["reason"], m["lastTransitionTime"]))
 			}
 		}
 	}
@@ -534,8 +549,9 @@ func (h *healthService) Stop() {
 
 // crCondition is a status condition of the Securesign CR.
 type crCondition struct {
-	status string
-	reason string
+	status             string
+	reason             string
+	lastTransitionTime *time.Time
 }
 
 // collect performs one round of probing for every service and appends the
@@ -629,6 +645,7 @@ func (h *healthService) collect(ctx context.Context) {
 			}
 			buf.lastProbeErr = samples[i].rawErr
 		}
+		buf.condition = conditions[spec.condition]
 		buf.add(samples[i])
 	}
 }
@@ -814,6 +831,7 @@ func (h *healthService) GetSystemHealth(_ context.Context, includeHistory bool) 
 		WindowSeconds:          int(h.interval.Seconds()) * h.historySize,
 		UpdatedAt:              h.lastRoundAt,
 		Metrics:                h.metrics.response(),
+		RunbookUrl:             h.runbookURL,
 	}, http.StatusOK, nil
 }
 
@@ -830,6 +848,10 @@ func buildServiceHealth(name string, buf *ringBuffer, includeHistory bool) model
 		return sh
 	}
 
+	if buf.condition.reason != "" {
+		sh.OperatorConditionReason = strptr(buf.condition.reason)
+	}
+	sh.OperatorConditionLastTransitionTime = buf.condition.lastTransitionTime
 	sh.Probed = buf.probed
 	if buf.publicURL != "" {
 		url := buf.publicURL
@@ -944,7 +966,13 @@ func (h *healthService) readSecuresign(ctx context.Context) (map[string]crCondit
 			condStatus, _ := condMap["status"].(string)
 			condReason, _ := condMap["reason"].(string)
 			if condType != "" {
-				conditions[condType] = crCondition{status: condStatus, reason: condReason}
+				condition := crCondition{status: condStatus, reason: conditionReason(condReason)}
+				if raw, ok := condMap["lastTransitionTime"].(string); ok {
+					if transition, err := time.Parse(time.RFC3339, raw); err == nil {
+						condition.lastTransitionTime = &transition
+					}
+				}
+				conditions[condType] = condition
 			}
 		}
 	}

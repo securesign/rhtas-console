@@ -82,6 +82,11 @@ func (m *mockTrustService) Close() error { return nil }
 
 type mockHealthService struct {
 	getSystemHealthFn func(context.Context, bool) (models.SystemHealthResponse, int, error)
+	requestProbeFn    func(context.Context, string) (int, int)
+}
+
+func (m *mockHealthService) RequestProbe(ctx context.Context, token string) (int, int) {
+	return m.requestProbeFn(ctx, token)
 }
 
 func (m *mockHealthService) GetSystemHealth(ctx context.Context, includeHistory bool) (models.SystemHealthResponse, int, error) {
@@ -159,6 +164,7 @@ func TestRegisterRoutes(t *testing.T) {
 		"GET /api/v1/trust/targets/certificates",
 		"GET /api/v1/trust/coverage",
 		"GET /api/v1/system/health",
+		"POST /api/v1/system/health/probe",
 		"GET /swagger-ui",
 		"GET /rhtas-console.yaml",
 	}
@@ -318,6 +324,42 @@ func TestGetApiV1SystemHealth(t *testing.T) {
 			t.Error("service must not be called on a bad request")
 		}
 	})
+}
+
+func TestProbeRouteRequiresBearerAndReturnsCooldown(t *testing.T) {
+	router := chi.NewRouter()
+	RegisterRoutes(router, nil, nil, nil, &mockHealthService{
+		requestProbeFn: func(_ context.Context, token string) (int, int) {
+			if token != "caller-token" {
+				t.Fatalf("unexpected token passed to authorization")
+			}
+			return http.StatusTooManyRequests, 7
+		},
+	})
+	const probePath = "/api/v1/system/health/probe"
+	request := httptest.NewRequest(http.MethodPost, probePath, nil)
+	request.Header.Set("Authorization", "Bearer caller-token")
+	request.Header.Set("X-Forwarded-Proto", "https")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusForbidden || !strings.Contains(recorder.Body.String(), "HTTPS is required") {
+		t.Fatalf("plaintext request: status %d, body %s", recorder.Code, recorder.Body.String())
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "https://console.example.test"+probePath, nil)
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusUnauthorized || recorder.Header().Get("WWW-Authenticate") != "Bearer" {
+		t.Fatalf("unauthenticated request: status %d, headers %v", recorder.Code, recorder.Header())
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "https://console.example.test"+probePath, nil)
+	request.Header.Set("Authorization", "Bearer caller-token")
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusTooManyRequests || recorder.Header().Get("Retry-After") != "7" {
+		t.Fatalf("rate-limited request: status %d, headers %v", recorder.Code, recorder.Header())
+	}
 }
 
 // ---------------------------------------------------------------------------
